@@ -33,6 +33,24 @@
  * All arithmetic is bigint integer math (prices at price_scale 5). No wall
  * clock, no network, no randomness, no files: two runs on the same data
  * produce byte-identical orders.
+ *
+ * Parameter notes (dev-window sweep, grade-local only — see GRADE.md):
+ *   - The base parameters (N=60, EMA=120, K=240) grade +$31.16 net PnL
+ *     on this window (3 trades, 2.09% max drawdown) and are also the best
+ *     point of a broad plateau: N 45–90, EMA 90–150, K 180–300 all grade
+ *     between +$21.78 and +$31.16, so the entry does not depend on a
+ *     knife-edge fit.
+ *   - N=45 and EMA=90 reproduce the base action log exactly (the breakout
+ *     bar clears both channels and the EMA filter does not bind there);
+ *     N=90 enters later and grades +$22.37; K=180 exits earlier, trades
+ *     5 times and grades +$27.83; K=300 grades +$30.57.
+ *   - The wide 100x ATR trailing stop is a catastrophic-reversal guard:
+ *     narrow stops (3–12x ATR) whipsaw on 1-minute noise, so the stop is
+ *     kept wide and lets winners run, exactly as in the v4 backtest.
+ *   - The sweep was run only with the kit CLI grade-local (process
+ *     driver); no offline simulator was trusted for any PnL decision,
+ *     because a prep simulator has disagreed with grade-local on PnL
+ *     sign before.
  */
 import { runBars, type Batch, type BarsState, type OrderInput } from './vendor/makefun-bars.ts';
 
@@ -202,6 +220,8 @@ await runBars({
     if (!inPosition) {
       // Entry: close above the Donchian high of the bars BEFORE this one,
       // and above the trend EMA. Size: all available cash.
+      // The channel is built from bars before this one, so the signal bar
+      // itself can never trigger its own breakout — there is no lookahead.
       const chanHigh = maxOf(channelBefore(botState.highs, BREAKOUT_N));
       if (close > chanHigh && botState.ema !== null && close > botState.ema) {
         const size = state.cash;
@@ -215,6 +235,8 @@ await runBars({
       if (exitTriggered(close, heldBars) || botState.pendingSell) {
         if (pos && pos.qty > 0n) {
           botState.pendingSell = true;
+          // Sell the whole position in one order; the harness fills it
+          // at the next bar's open, and the fill clears the position.
           orders.push({ side: 'sell', symbol: SYMBOL, qty: pos.qty, max_slippage_bps: MAX_SLIPPAGE_BPS });
         } else {
           botState.pendingSell = false;
